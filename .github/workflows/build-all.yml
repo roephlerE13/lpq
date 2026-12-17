@@ -1,0 +1,97 @@
+name: Build CamGhost + IPA
+
+# Cách dùng:
+#   Actions -> "Build CamGhost + IPA" -> Run workflow
+#     ipa_url để trống  -> build app demo GhostCam rồi inject -> artifact patched-ipa
+#     ipa_url có link   -> tải IPA ĐÃ DECRYPT của app thật rồi inject
+#     binary_name       -> chỉ điền khi tên binary khác tên .app
+#
+# Artifact:
+#   CamGhost-dylib -> CamGhost.dylib (dùng cho TrollFools / Theos)
+#   patched-ipa    -> file .ipa đã inject
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: 'Link IPA đã decrypt (để trống = build app demo)'
+        required: false
+        default: ''
+      binary_name:
+        description: 'Tên binary trong .app (để trống = trùng tên .app)'
+        required: false
+        default: ''
+
+jobs:
+  dylib:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Build CamGhost.dylib
+        run: |
+          set -e
+          chmod +x Scripts/*.sh
+          ./Scripts/build_dylib.sh
+
+      - name: Verify (arch, install_name, export)
+        run: |
+          set -e
+          file build/CamGhost.dylib
+          otool -D build/CamGhost.dylib
+          nm -gU build/CamGhost.dylib | grep -i camghoststart || echo "!! khong thay symbol CamGhostStart"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CamGhost-dylib
+          path: build/CamGhost.dylib
+          if-no-files-found: error
+
+  patch:
+    needs: dylib
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          set -e
+          chmod +x Scripts/*.sh
+          brew install xcodegen || true
+          brew install ldid || true
+
+      - name: Lấy CamGhost.dylib từ job trước
+        uses: actions/download-artifact@v4
+        with:
+          name: CamGhost-dylib
+          path: build
+
+      - name: Lấy IPA nguồn
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
+        run: |
+          set -e
+          mkdir -p input
+          if [ -n "$IPA_URL" ]; then
+            echo "==> tải IPA từ link"
+            curl -L --fail --retry 3 -o input/app.ipa "$IPA_URL"
+          else
+            echo "==> không có link -> build app demo GhostCam"
+            ./Scripts/build_ipa.sh
+            cp build/GhostCam-*-unsigned.ipa input/app.ipa
+          fi
+          ls -lh input/app.ipa
+
+      - name: Inject dylib vào IPA
+        env:
+          BIN_NAME: ${{ inputs.binary_name }}
+        run: ./Scripts/inject_ipa.sh input/app.ipa "$BIN_NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patched-ipa
+          path: out/*.ipa
+          if-no-files-found: error
